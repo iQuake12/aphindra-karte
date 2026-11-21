@@ -285,7 +285,7 @@ svg.placing { cursor: crosshair; }
 .listedit select, .listedit label { font-size: 13px; }
 .cal-sub { font-family: var(--f-mono); font-size: 10.5px; letter-spacing: .12em; text-transform: uppercase; color: var(--faint); margin-top: 6px; }
 .cal-det textarea { width: 100%; background: var(--panel-2); color: var(--text); border: 1px solid var(--line); border-radius: 6px; padding: 7px 9px; font: inherit; font-size: 14px; }
-.netstate { position: absolute; left: 12px; bottom: 64px; z-index: 4; max-width: min(420px, calc(100% - 24px)); font-size: 12.5px; color: var(--muted); background: rgba(12,17,28,.86); border: 1px solid var(--line); border-radius: 8px; padding: 6px 10px; }
+.netstate { position: fixed; left: 12px; bottom: calc(16px + env(safe-area-inset-bottom, 0px)); z-index: 60; max-width: min(420px, calc(100% - 24px)); font-size: 12.5px; color: var(--muted); background: rgba(12,17,28,.86); border: 1px solid var(--line); border-radius: 8px; padding: 6px 10px; }
 .wtext p { margin: 0 0 10px; font-size: 15px; }
 .wtext p:last-child { margin-bottom: 0; }
 .unknown { color: var(--faint); font-style: italic; margin: 12px 0 0; }
@@ -313,6 +313,7 @@ svg.placing { cursor: crosshair; }
 .overlay .item b { font-weight: 500; }
 .overlay .item p { margin: 4px 0 6px; color: var(--muted); font-size: 14px; white-space: pre-wrap; }
 .listedit { display: grid; gap: 6px; margin-top: 6px; }
+.listedit [aria-invalid="true"] { border-color: var(--warn) !important; box-shadow: 0 0 0 2px rgba(242,166,90,.35); }
 
 @media (max-width: 860px) {
   :root { --panel-w: 100%; }
@@ -1278,8 +1279,8 @@ function npcPlayerForm(d) {
   const sv = h('button', 'iconbtn', d ? 'Änderung speichern' : 'Person eintragen'); sv.type = 'button';
   sv.onclick = () => {
     const nm = name.value.trim(), vn = von.value.trim();
-    if (!nm) return say('Bitte einen Namen oder eine Beschreibung eintragen.', 3000);
-    if (!vn) return say('Bitte deinen Namen eintragen.', 3000);
+    if (!nm) { name.focus(); name.setAttribute('aria-invalid', 'true'); return say('Bitte einen Namen oder eine Beschreibung eintragen.', 4000); }
+    if (!vn) { von.focus(); von.setAttribute('aria-invalid', 'true'); return say('Bitte unten „Dein Name“ ausfüllen.', 4000); }
     store.set('name', vn);
     const id = d ? d.id : 'sp-' + (slug(nm) || 'person').slice(0, 40) + '-' + Date.now().toString(36).slice(-4);
     write(() => put('npc', { id, name: nm, text: text.value.trim(), ort: ort.value || null, von: vn }), d ? 'Gespeichert.' : 'Person eingetragen.').then(ok => { if (ok) renderOverlay(true); });
