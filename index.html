@@ -1929,11 +1929,20 @@ const OPTIONAL = new Set(['ruf_liste', 'ruf_wert', 'markierung']);
 async function reload(only) {
   if (!sb) return;
   const tabs = only ? [only] : Object.keys(LOADERS).filter(t => t !== 'vorrat' || OWNER);
-  try {
-    const res = await Promise.all(tabs.map(loadTable));
-    tabs.forEach((t, i) => LOADERS[t](res[i]));
-    if (netErr) { netErr = false; say(''); }
-  } catch (e) { netErr = true; say('Die Karte erreicht ihre Daten gerade nicht. Bitte Internetverbindung prüfen.'); }
+  // Jede Tabelle einzeln: fällt eine aus, bleibt der Rest sichtbar (29.11.2026)
+  const res = await Promise.allSettled(tabs.map(loadTable));
+  const failed = [];
+  res.forEach((r, i) => { if (r.status === 'fulfilled') { try { LOADERS[tabs[i]](r.value); } catch (e) { failed.push([tabs[i], e]); } } else failed.push([tabs[i], r.reason]); });
+  const msg = e => String((e && (e.message || e.code || e.hint)) || e || '');
+  if (failed.length && !reload.retried && failed.some(([, e]) => /jwt|token|unauthori|401|PGRST30/i.test(msg(e) + ' ' + (e && e.code)))) {
+    // abgelaufene oder ungültige Anmeldung: als Gruppe weiterladen
+    reload.retried = true;
+    try { await sb.auth.signOut({ scope: 'local' }); } catch {}
+    try { await checkOwner(); } catch {}
+    return reload(only);
+  }
+  if (failed.length) { netErr = true; console.warn('Laden fehlgeschlagen', failed); say('Ein Teil der Daten fehlt (' + failed.map(f => f[0]).join(', ') + '): ' + msg(failed[0][1]).slice(0, 120)); }
+  else if (netErr) { netErr = false; say(''); }
   refresh();
 }
 let channel = null;
