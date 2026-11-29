@@ -622,6 +622,11 @@ button.tb-chip:hover { border-color: var(--ember); }
   .app.view-page .stage { grid-column: 1 / -1; }
   .sheethandle { display: none; }
 }
+
+.fgbox { position: fixed; right: 12px; bottom: calc(16px + env(safe-area-inset-bottom, 0px)); z-index: 61; width: min(360px, calc(100% - 24px)); max-height: 60vh; overflow: auto; background: var(--panel); border: 1px solid var(--ember); border-radius: 10px; padding: 12px 14px; box-shadow: 0 8px 30px rgba(0,0,0,.45); font-size: 13.5px; }
+.fgbox p { margin: 4px 0 8px; color: var(--muted); }
+.fgbox details label, .fgsperre { display: block; margin: 3px 0; font-size: 13px; }
+.fgsperre { margin-top: 8px; color: var(--muted); }
 </style>
 
 </head>
@@ -1189,6 +1194,7 @@ function dmBox(id) {
   box.appendChild(row);
   if (v && v.vault) box.appendChild(vaultBox(v.vault, ta));
   box.appendChild(ozBox(id));
+  box.appendChild(fgSperrBox(id));
   const row2 = h('div', 'btnrow');
   const here = h('button', 'iconbtn', 'Gruppe ist jetzt hier');
   here.onclick = () => { const r = (G && G.route || []).slice(); if (r[r.length - 1] !== id) r.push(id); write(() => put('gruppe', { id: 'stand', pos: id, route: r, stand: G && G.stand || '' }), 'Position gesetzt.'); };
@@ -2656,23 +2662,100 @@ draw = function () { _drawMs(); if (measure && S.map !== 'world') stopMeasure();
 addEventListener('resize', scaleBar);
 
 
-/* ── Nebenquests: automatisch freigeben, sobald die Gruppe ein neues Gebiet erreicht (20.11.2026) ── */
-const sqRegion = id => { let n = N[id]; while (n && n.parent) { const p = N[n.parent]; if (!p) return null; if (p.type === 'domaene' || p.id === 'world') return n.id; n = p; } return null; };
-let sqLauf = false;
-async function autoSidequests() {
-  if (!OWNER || !sb || sqLauf || !G || !G.pos) return;
-  const reg = sqRegion(G.pos); if (!reg) return;
-  const neu = Object.values(VOR).filter(v => /^sq_/.test(v.id) && v.geo && !W[v.id] && (v.oeffentlich || '').trim() && sqRegion(v.geo.parent) === reg);
-  if (!neu.length) return;
-  sqLauf = true;
-  try {
-    for (const v of neu) await put('wissen', { id: v.id, text: v.oeffentlich.trim(), karte: false, geaendert: new Date().toISOString() });
-    say(`${neu.length === 1 ? 'Eine Nebenquest' : neu.length + ' Nebenquests'} in ${N[reg] ? N[reg].name : reg} für die Gruppe freigegeben.`, 6000);
-  } catch (e) { console.error('Nebenquests', e); }
-  finally { sqLauf = false; }
+/* ── Freigabe beim Betreten eines Gebiets (29.11.2026; ersetzt die reine Nebenquest-Freigabe vom 20.11.) ──
+   Steht der Gruppenmarker in einem Gebiet oder einem Bereich davon, schlägt die Karte der Spielleitung vor,
+   alle Orte, POIs und Nebenquest-Orte dort freizugeben, mit ihrem öffentlichen Text (oder ohne Text).
+   Stadtkarten gehen mit frei, deren Untermaps (z. B. Palast, Karawanenhof) erst, wenn die Gruppe in der Stadt war.
+   Orte mit „nicht automatisch freigeben“ bleiben samt allem darunter außen vor. Nichts passiert ohne Bestätigung. */
+let FSP = {};
+LOADERS.freigabe_sperre = rows => { FSP = toMapById(rows); };
+OPTIONAL.add('freigabe_sperre');
+const fgAnc = id => { const a = []; let n = N[id]; while (n) { a.push(n); n = n.parent ? N[n.parent] : null; } return a; };
+const fgSub = n => n.type === 'viertel' && !!n.map;
+const fgUnit = id => { const a = fgAnc(id); return a.find(n => n.type === 'bereich') || a.find(n => n.type === 'gebiet') || null; };
+const fgCity = id => fgAnc(id).find(n => n.type === 'ort' && n.map) || null;
+function fgCollect(rootId, deep) {
+  // deep = false: Gebiet/Bereich (ohne Untermaps; im Gebiet ohne Inhalt der Bereiche) · deep = true: alles unter einer besuchten Stadt
+  const out = [], root = N[rootId]; if (!root || FSP[rootId]) return out;
+  const walk = n => (n.children || []).forEach(cid => {
+    const c = N[cid]; if (!c || FSP[cid]) return;
+    if (!deep && fgSub(c)) return;
+    out.push(c);
+    if (!deep && root.type === 'gebiet' && c.type === 'bereich') return;
+    walk(c);
+  });
+  out.push(root); walk(root);
+  return out;
 }
-const _refreshSq = refresh;
-refresh = function () { const r = _refreshSq.apply(this, arguments); setTimeout(autoSidequests, 0); return r; };
+let fgLauf = false, fgOffen = false;
+function fgPlan() {
+  if (!G) return null;
+  const orte = [...new Set([...(Array.isArray(G.route) ? G.route : []), G.pos].filter(Boolean))];
+  const ids = new Map(), namen = new Set();
+  orte.forEach(o => {
+    const u = fgUnit(o); if (u) { namen.add(u.name); fgCollect(u.id, false).forEach(n => ids.set(n.id, n)); }
+    const c = fgCity(o); if (c) { fgCollect(c.id, true).forEach(n => ids.set(n.id, n)); }
+  });
+  // Nebenquest-Orte, deren Platz in einem der freigegebenen Gebiete liegt
+  Object.values(VOR).forEach(v => { if (/^sq_/.test(v.id) && v.geo && v.geo.parent && ids.has(v.geo.parent) && !FSP[v.id]) ids.set(v.id, { id: v.id, name: (v.name || v.id), sq: true }); });
+  const neu = [...ids.values()].filter(n => !known(n.id) && n.type !== 'welt' && n.type !== 'domaene');
+  // Stadtkarten: bekannte Stadt, deren Karte noch nicht freigegeben ist
+  const karten = [...ids.values()].filter(n => n.map && n.id !== 'world' && known(n.id) && !W[n.id].karte && (n.type === 'ort' || orte.some(o => fgCity(o) && fgAnc(n.id).includes(fgCity(o)))));
+  return { neu, karten, namen: [...namen] };
+}
+function fgKarte(n, orte) {
+  // Stadtkarte immer; Untermap nur, wenn die Gruppe in dieser Stadt war
+  if (!n.map || n.id === 'world') return false;
+  if (n.type === 'ort') return true;
+  return orte.some(o => { const c = fgCity(o); return c && fgAnc(n.id).includes(c); });
+}
+async function fgPruefen() {
+  if (!OWNER || !sb || fgLauf || fgOffen || !G) return;
+  const plan = fgPlan(); if (!plan || (!plan.neu.length && !plan.karten.length)) return;
+  const sig = [...plan.neu.map(n => n.id), ...plan.karten.map(n => 'k:' + n.id)].sort().join(',');
+  try { if (sessionStorage.getItem('fg-spaeter') === sig) return; } catch {}
+  fgOffen = true;
+  const orte = [...new Set([...(Array.isArray(G.route) ? G.route : []), G.pos].filter(Boolean))];
+  const box = h('div', 'fgbox'); box.setAttribute('role', 'dialog'); box.setAttribute('aria-label', 'Freigabe beim Betreten eines Gebiets');
+  const anz = plan.neu.length, kz = plan.karten.length;
+  box.appendChild(h('b', null, esc(plan.namen.join(', ') || 'Neues Gebiet')));
+  box.appendChild(h('p', null, [anz ? `${anz} ${anz === 1 ? 'Ort wartet' : 'Orte warten'} auf Freigabe` : '', kz ? `${kz} ${kz === 1 ? 'Karte' : 'Karten'} noch gesperrt` : ''].filter(Boolean).join(' · ') + '.'));
+  const det = h('details'); det.appendChild(h('summary', null, 'Liste ansehen und abwählen'));
+  const checks = [];
+  const zeile = (n, art) => { const lab = h('label'); const c = h('input'); c.type = 'checkbox'; c.checked = true; c.dataset.id = n.id; c.dataset.art = art; checks.push(c); lab.appendChild(c); lab.appendChild(document.createTextNode(' ' + (art === 'k' ? 'Karte: ' : '') + (n.name || n.id) + (n.sq ? ' (Nebenquest)' : ''))); det.appendChild(lab); };
+  plan.neu.forEach(n => zeile(n, 'o')); plan.karten.forEach(n => zeile(n, 'k'));
+  box.appendChild(det);
+  const row = h('div', 'btnrow'), ok = h('button', 'iconbtn', 'Freigeben'), spaeter = h('button', 'iconbtn', 'Später');
+  const zu = () => { box.remove(); fgOffen = false; };
+  spaeter.onclick = () => { try { sessionStorage.setItem('fg-spaeter', sig); } catch {} zu(); };
+  ok.onclick = async () => {
+    fgLauf = true; ok.disabled = true;
+    try {
+      const jetzt = new Date().toISOString(), rows = [];
+      checks.filter(c => c.checked).forEach(c => {
+        const id = c.dataset.id, n = N[id];
+        if (c.dataset.art === 'k') rows.push({ id, text: W[id].text || '', karte: true, geaendert: jetzt });
+        else { const v = VOR[id]; rows.push({ id, text: ((v && v.oeffentlich) || '').trim(), karte: n ? fgKarte(n, orte) : false, geaendert: jetzt }); }
+      });
+      if (rows.length) { const r = await sb.from('wissen').upsert(rows); if (r.error) throw r.error; }
+      const rest = checks.filter(c => !c.checked).length;
+      say(`${rows.length} Freigaben gespeichert${rest ? `, ${rest} abgewählt` : ''}.`, 5000);
+      if (rest) { try { sessionStorage.setItem('fg-spaeter', checks.filter(c => !c.checked).map(c => c.dataset.art === 'k' ? 'k:' + c.dataset.id : c.dataset.id).sort().join(',')); } catch {} }
+      zu(); await reload('wissen');
+    } catch (e) { say('Freigabe hat nicht geklappt: ' + (e.message || e), 6000); ok.disabled = false; }
+    finally { fgLauf = false; }
+  };
+  row.appendChild(ok); row.appendChild(spaeter); box.appendChild(row);
+  document.body.appendChild(box);
+}
+const _refreshFg = refresh;
+refresh = function () { const r = _refreshFg.apply(this, arguments); setTimeout(fgPruefen, 0); return r; };
+function fgSperrBox(id) {
+  const lab = h('label', 'fgsperre'), c = h('input'); c.type = 'checkbox'; c.checked = !!FSP[id];
+  c.onchange = () => write(() => c.checked ? put('freigabe_sperre', { id }) : del('freigabe_sperre', id), c.checked ? 'Wird nicht automatisch freigegeben.' : 'Wieder automatisch.').then(() => reload('freigabe_sperre'));
+  lab.appendChild(c); lab.appendChild(document.createTextNode(' Nicht automatisch freigeben (samt allem darunter)'));
+  return lab;
+}
 
 
 /* ── Beschriftungen ohne Überschneidung (21.11.2026) ──
