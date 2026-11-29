@@ -1966,9 +1966,11 @@ async function connect() {
   if (!window.supabase || !CFG.url || !CFG.key) { say('Die Karte ist noch nicht mit ihrer Datenbank verbunden.'); return; }
   sb = window.supabase.createClient(CFG.url, CFG.key, { auth: { persistSession: true, storageKey: 'aph-auth' } });
   say('Lade die Karte …');
+  const slow = setTimeout(() => say('Die Datenbank antwortet nicht. Vermutlich blockiert dieses Netz die Verbindung zu supabase.co – bitte ein anderes Netz (z. B. mobile Daten) probieren.'), 12000);
   await hashKey();
   await checkOwner();
   await reload();
+  clearTimeout(slow);
   if (!netErr) say('');
   subscribe();
   document.addEventListener('visibilitychange', () => { if (!document.hidden) reload(); });
